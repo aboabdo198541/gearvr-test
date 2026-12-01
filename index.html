@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>اختبار ريموت Gear VR</title>
+<style>
+body{font-family:sans-serif;background:#111;color:#eee;margin:0;padding:16px;text-align:center}
+button{font-size:18px;padding:12px 24px;margin:4px;border:0;border-radius:8px;background:#2563eb;color:#fff}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:16px 0}
+.k{padding:14px 4px;background:#333;border-radius:8px}.k.on{background:#16a34a}
+#pad{position:relative;width:200px;height:200px;border-radius:50%;background:#333;margin:auto;direction:ltr}
+#dot{position:absolute;width:20px;height:20px;margin:-10px;border-radius:50%;background:#16a34a;display:none}
+pre{direction:ltr;white-space:pre-wrap;word-break:break-all;font-size:12px;background:#222;padding:8px}
+</style>
+</head>
+<body>
+<h2>اختبار ريموت Gear VR</h2>
+<button id="go">اتصال</button><button id="stop">فصل</button>
+<p id="st" role="status">غير متصل</p>
+<div class="grid" id="keys"></div>
+<p>لوحة اللمس: <span id="xy">-</span></p>
+<div id="pad"><div id="dot"></div></div>
+<p>عدد الرسائل: <span id="n">0</span></p>
+<pre id="raw">-</pre>
+<script>
+const SERVICE='4f63756c-7573-2054-6872-65656d6f7465';
+const NOTIFY='c8c51726-81bc-483b-a052-f7a14ea3d281';
+const WRITE='c8c51726-81bc-483b-a052-f7a14ea3d282';
+const NAMES=['الزناد','Home','رجوع','ضغطة اللمس','صوت +','صوت -'];
+const $=id=>document.getElementById(id);
+const keys=NAMES.map(t=>{const e=document.createElement('div');e.className='k';e.textContent=t;$('keys').appendChild(e);return e});
+let device,cmd,count=0;
+function parse(b){
+  return{
+    buttons:NAMES.map((_,i)=>!!(b[58]&(1<<i))),
+    x:(((b[54]&0x0f)<<6)|((b[55]&0xfc)>>2))&0x3ff,
+    y:(((b[55]&0x03)<<8)|b[56])&0x3ff
+  };
+}
+function onData(e){
+  const v=e.target.value,b=new Uint8Array(v.buffer,v.byteOffset,v.byteLength);
+  $('n').textContent=++count;
+  $('raw').textContent=Array.from(b,n=>n.toString(16).padStart(2,'0')).join(' ');
+  if(b.length<59)return;
+  const d=parse(b);
+  d.buttons.forEach((on,i)=>keys[i].classList.toggle('on',on));
+  const touch=d.x||d.y;
+  $('xy').textContent=touch?d.x+' , '+d.y:'-';
+  $('dot').style.display=touch?'block':'none';
+  $('dot').style.left=Math.min(d.x/315,1)*100+'%';
+  $('dot').style.top=Math.min(d.y/315,1)*100+'%';
+}
+function reset(){keys.forEach(k=>k.classList.remove('on'));$('dot').style.display='none'}
+const send=c=>cmd.writeValue(new Uint8Array([c,0]));
+$('go').onclick=async()=>{
+  if(!navigator.bluetooth){$('st').textContent='Web Bluetooth غير متاح. افتح الصفحة من Chrome برابط https';return}
+  try{
+    $('st').textContent='اختار الريموت من القائمة...';
+    device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'Gear VR'}],optionalServices:[SERVICE]});
+    device.addEventListener('gattserverdisconnected',()=>{$('st').textContent='انقطع الاتصال';reset()},{once:true});
+    $('st').textContent='جاري الاتصال...';
+    const server=await device.gatt.connect();
+    const service=await server.getPrimaryService(SERVICE);
+    const data=await service.getCharacteristic(NOTIFY);
+    cmd=await service.getCharacteristic(WRITE);
+    await data.startNotifications();
+    data.addEventListener('characteristicvaluechanged',onData);
+    await send(1); // sensor mode
+    $('st').textContent='متصل، جرب الأزرار';
+  }catch(err){$('st').textContent='خطأ: '+err.message}
+};
+$('stop').onclick=async()=>{
+  if(!device||!device.gatt.connected)return;
+  try{await send(0)}catch(e){}
+  device.gatt.disconnect();
+};
+</script>
+</body>
+</html>
