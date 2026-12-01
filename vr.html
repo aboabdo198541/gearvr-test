@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>عارض VR</title>
+<style>
+body{font-family:sans-serif;background:#111;color:#eee;margin:0;padding:16px}
+button{font-size:18px;padding:12px;margin:6px 0;width:100%;border:0;border-radius:8px;background:#2563eb;color:#fff}
+label{display:block;margin:14px 0}input{width:100%}
+canvas#gl{display:none;position:fixed;inset:0;width:100%;height:100%;touch-action:none;background:#000}
+</style>
+</head>
+<body>
+<h2>عارض VR لريموت Gear VR</h2>
+<button id="bt">1) وصل الريموت</button><p id="st" role="status">الريموت غير متصل</p>
+<label>2) اختار صور أو فيديوهات<input id="files" type="file" accept="image/*,video/*" multiple></label>
+<div id="sliders"></div>
+<button id="def">رجوع للضبط الافتراضي</button>
+<button id="go">3) دخول وضع النظارة</button>
+<p>للخروج: المس الشاشة مرتين بسرعة.</p>
+<canvas id="gl"></canvas>
+<script>
+const $=id=>document.getElementById(id);
+// sep: distance between eye centres as a fraction of screen width (62mm / 154mm)
+const CFG=[['sep','المسافة بين العينين',.30,.50,.005,.40],['size','حجم الصورة',.5,1.3,.02,.9],['vert','ارتفاع الصورة',-.2,.2,.01,0],['k','تصحيح انحناء العدسة',0,.6,.02,.22]];
+let S={};CFG.forEach(c=>S[c[0]]=c[5]);
+try{Object.assign(S,JSON.parse(localStorage.getItem('vrcfg')))}catch(e){}
+function save(){try{localStorage.setItem('vrcfg',JSON.stringify(S))}catch(e){}}
+function setv(key,v){const c=CFG.find(c=>c[0]===key);S[key]=Math.min(c[3],Math.max(c[2],v));$(key).value=S[key];save()}
+CFG.forEach(([key,name,min,max,step])=>{const l=document.createElement('label');l.textContent=name;const i=document.createElement('input');Object.assign(i,{type:'range',id:key,min,max,step});i.value=S[key];i.oninput=()=>setv(key,+i.value);l.appendChild(i);$('sliders').appendChild(l)});
+$('def').onclick=()=>CFG.forEach(c=>setv(c[0],c[5]));
+
+let list=[],index=0,media=null,url=null,grid=true,vr=false,msg='',msgEnd=0;
+function note(t){msg=t;msgEnd=Date.now()+2000}
+function load(i){
+  if(!list.length)return;
+  index=(i+list.length)%list.length;
+  if(media&&media.pause)media.pause();
+  if(url)URL.revokeObjectURL(url);
+  const f=list[index];url=URL.createObjectURL(f);
+  if(f.type.startsWith('video')){media=document.createElement('video');media.playsInline=true;media.loop=true;media.src=url;if(vr&&!grid)media.play().catch(()=>note('Press trigger to play'))}
+  else{media=new Image();media.src=url}
+  media.onerror=()=>note('File not supported');
+}
+$('files').onchange=e=>{list=[...e.target.files];if(list.length){grid=false;load(0)}};
+
+const src=document.createElement('canvas');src.width=src.height=1024;const g=src.getContext('2d');
+function draw(){
+  g.fillStyle='#000';g.fillRect(0,0,1024,1024);
+  if(grid||!media){
+    g.strokeStyle='#0f0';g.lineWidth=3;
+    for(let p=112;p<=912;p+=100){g.beginPath();g.moveTo(p,112);g.lineTo(p,912);g.moveTo(112,p);g.lineTo(912,p);g.stroke()}
+    g.strokeStyle='#fff';g.lineWidth=8;g.beginPath();g.arc(512,512,100,0,7);g.moveTo(452,512);g.lineTo(572,512);g.moveTo(512,452);g.lineTo(512,572);g.stroke();
+    text('ضبط العدسات',250);text('اللمس: يمين/شمال = المسافة',720);text('فوق/تحت = الحجم',780);text('رجوع = العرض',840);
+  }else{
+    const w=media.videoWidth||media.naturalWidth,h=media.videoHeight||media.naturalHeight;
+    if(w&&h){const s=Math.min(1024/w,1024/h);g.drawImage(media,(1024-w*s)/2,(1024-h*s)/2,w*s,h*s)}
+  }
+  if(Date.now()<msgEnd)text(msg,920);
+}
+function text(t,y){g.font='40px sans-serif';g.textAlign='center';g.fillStyle='#000';g.fillRect(212,y-45,600,60);g.fillStyle='#fff';g.fillText(t,512,y,590)}
+
+const cv=$('gl'),gl=cv.getContext('webgl');
+let uni={};
+if(gl){
+  const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(o));return o};
+  const pr=gl.createProgram();
+  gl.attachShader(pr,sh(gl.VERTEX_SHADER,'attribute vec2 p;void main(){gl_Position=vec4(p,0,1);}'));
+  gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,`precision mediump float;uniform sampler2D t;uniform vec2 res;uniform float sep,size,vert,k;
+void main(){
+ vec2 f=gl_FragCoord.xy;float side=f.x<res.x*.5?-1.:1.;
+ vec2 c=vec2(res.x*(.5+side*sep*.5),res.y*(.5+vert));
+ float h=min(res.y,res.x*.5)*size;
+ vec2 d=(f-c)/(h*.5);float r=dot(d,d);
+ vec2 uv=d*(1.+k*r)*.5+.5;
+ if(uv.x<0.||uv.x>1.||uv.y<0.||uv.y>1.||abs(f.x-res.x*.5)<2.)gl_FragColor=vec4(0,0,0,1);
+ else gl_FragColor=texture2D(t,uv);}`));
+  gl.linkProgram(pr);gl.useProgram(pr);
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+  gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
+  [[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR]].forEach(a=>gl.texParameteri(gl.TEXTURE_2D,...a));
+  ['res','sep','size','vert','k'].forEach(n=>uni[n]=gl.getUniformLocation(pr,n));
+}
+function frame(){
+  if(!vr)return;
+  const w=Math.round(cv.clientWidth*devicePixelRatio),h=Math.round(cv.clientHeight*devicePixelRatio);
+  if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+  draw();gl.viewport(0,0,w,h);gl.uniform2f(uni.res,w,h);
+  CFG.forEach(c=>gl.uniform1f(uni[c[0]],S[c[0]]));
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,src);
+  gl.drawArrays(gl.TRIANGLES,0,3);requestAnimationFrame(frame);
+}
+let lock=null;
+async function wake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
+$('go').onclick=async()=>{
+  if(!gl){alert('WebGL غير متاح');return}
+  vr=true;cv.style.display='block';
+  try{await cv.requestFullscreen({navigationUI:'hide'});await screen.orientation.lock('landscape')}catch(e){}
+  wake();if(media&&media.play&&!grid)media.play().catch(()=>{});
+  frame();
+};
+function exit(){vr=false;cv.style.display='none';if(media&&media.pause)media.pause();if(lock)lock.release().catch(()=>{});if(document.fullscreenElement)document.exitFullscreen()}
+let tap=0;cv.onpointerdown=()=>{const n=Date.now();if(n-tap<400)exit();tap=n};
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&vr)exit()});
+
+// buttons: 0 trigger, 2 back, 3 touchpad click, 4 volume up, 5 volume down
+let prev=0,pos={x:157,y:157};
+function onPacket(b){
+  if(b.length<59)return;
+  const x=((b[54]&0x0f)<<6)|((b[55]&0xfc)>>2),y=((b[55]&3)<<8)|b[56];
+  if(x||y)pos={x,y};
+  const now=b[58],hit=now&~prev;prev=now;
+  if(hit&4){grid=!grid;if(media&&media.pause){grid?media.pause():media.play().catch(()=>{})}}
+  if(hit&1&&!grid&&media&&media.play){media.paused?media.play().catch(()=>{}):media.pause()}
+  if(hit&8){
+    const dx=pos.x-157,dy=pos.y-157;
+    if(Math.abs(dx)>Math.abs(dy)){
+      const s=Math.sign(dx);
+      if(grid){setv('sep',S.sep+s*.005);note('Lens distance '+S.sep.toFixed(3))}else load(index+s);
+    }else if(grid){setv('size',S.size-Math.sign(dy)*.02);note('Size '+S.size.toFixed(2))}
+  }
+  if(hit&48&&!grid&&media&&'volume' in media){media.volume=Math.min(1,Math.max(0,media.volume+(hit&16?.1:-.1)));note('Volume '+Math.round(media.volume*100)+'%')}
+}
+const SERVICE='4f63756c-7573-2054-6872-65656d6f7465';
+$('bt').onclick=async()=>{
+  if(!navigator.bluetooth){$('st').textContent='Web Bluetooth غير متاح. استخدم Chrome';return}
+  try{
+    const dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'Gear VR'}],optionalServices:[SERVICE]});
+    if(dev.gatt.connected){$('st').textContent='الريموت متصل';return}
+    $('st').textContent='جاري الاتصال...';
+    const svc=await(await dev.gatt.connect()).getPrimaryService(SERVICE);
+    const data=await svc.getCharacteristic('c8c51726-81bc-483b-a052-f7a14ea3d281');
+    const cmd=await svc.getCharacteristic('c8c51726-81bc-483b-a052-f7a14ea3d282');
+    await data.startNotifications();
+    data.oncharacteristicvaluechanged=e=>{const v=e.target.value;onPacket(new Uint8Array(v.buffer,v.byteOffset,v.byteLength))};
+    dev.ongattserverdisconnected=()=>{prev=0;$('st').textContent='انقطع الاتصال';note('Remote disconnected')};
+    await cmd.writeValue(new Uint8Array([1,0]));
+    $('st').textContent='الريموت متصل';
+  }catch(err){$('st').textContent='خطأ: '+err.message}
+};
+document.addEventListener('visibilitychange',()=>{if(vr&&!document.hidden)wake()});
+</script>
+</body>
+</html>
