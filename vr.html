@@ -5,8 +5,9 @@
 <title>عارض VR</title>
 <style>
 body{font-family:sans-serif;background:#111;color:#eee;margin:0;padding:16px}
-button{font-size:18px;padding:12px;margin:6px 0;width:100%;border:0;border-radius:8px;background:#2563eb;color:#fff}
-label{display:block;margin:14px 0}input{width:100%}
+button,select{font-size:18px;padding:12px;margin:6px 0;width:100%;border:0;border-radius:8px;background:#2563eb;color:#fff}
+select{background:#333}
+label{display:block;margin:14px 0}input[type=range]{width:100%}
 canvas#gl{display:none;position:fixed;inset:0;width:100%;height:100%;touch-action:none;background:#000}
 </style>
 </head>
@@ -14,6 +15,12 @@ canvas#gl{display:none;position:fixed;inset:0;width:100%;height:100%;touch-actio
 <h2>عارض VR لريموت Gear VR</h2>
 <button id="bt">1) وصل الريموت</button><p id="st" role="status">الريموت غير متصل</p>
 <label>2) اختار صور أو فيديوهات<input id="files" type="file" accept="image/*,video/*" multiple></label>
+<label>نوع الملف
+<select id="mode">
+<option value="0">عادي (فيديو عادي)</option>
+<option value="1">3D جنب بعض (Side by Side)</option>
+<option value="2">VR 180 جنب بعض</option>
+</select></label>
 <div id="sliders"></div>
 <button id="def">رجوع للضبط الافتراضي</button>
 <button id="go">3) دخول وضع النظارة</button>
@@ -21,13 +28,14 @@ canvas#gl{display:none;position:fixed;inset:0;width:100%;height:100%;touch-actio
 <canvas id="gl"></canvas>
 <script>
 const $=id=>document.getElementById(id);
-// sep: distance between eye centres as a fraction of screen width (62mm / 154mm)
-const CFG=[['sep','المسافة بين العينين',.30,.50,.005,.40],['size','حجم الصورة',.5,1.3,.02,.9],['vert','ارتفاع الصورة',-.2,.2,.01,0],['k','تصحيح انحناء العدسة',0,.6,.02,.22]];
-let S={};CFG.forEach(c=>S[c[0]]=c[5]);
+const CFG=[['sep','المسافة بين العينين',.30,.50,.005,.40],['size','حجم الصورة',.5,1.3,.02,.9],['vert','ارتفاع الصورة',-.2,.2,.01,0],['k','تصحيح انحناء العدسة',0,.6,.02,.22],['fov','زاوية الرؤية في VR180',70,130,1,100]];
+let S={mode:0};CFG.forEach(c=>S[c[0]]=c[5]);
 try{Object.assign(S,JSON.parse(localStorage.getItem('vrcfg')))}catch(e){}
 function save(){try{localStorage.setItem('vrcfg',JSON.stringify(S))}catch(e){}}
 function setv(key,v){const c=CFG.find(c=>c[0]===key);S[key]=Math.min(c[3],Math.max(c[2],v));$(key).value=S[key];save()}
+function setMode(m){S.mode=((m%3)+3)%3;$('mode').value=S.mode;save();note(['2D','3D SBS','VR180'][S.mode])}
 CFG.forEach(([key,name,min,max,step])=>{const l=document.createElement('label');l.textContent=name;const i=document.createElement('input');Object.assign(i,{type:'range',id:key,min,max,step});i.value=S[key];i.oninput=()=>setv(key,+i.value);l.appendChild(i);$('sliders').appendChild(l)});
+$('mode').value=S.mode;$('mode').onchange=()=>{S.mode=+$('mode').value;save()};
 $('def').onclick=()=>CFG.forEach(c=>setv(c[0],c[5]));
 
 let list=[],index=0,media=null,url=null,grid=true,vr=false,msg='',msgEnd=0;
@@ -38,6 +46,9 @@ function load(i){
   if(media&&media.pause)media.pause();
   if(url)URL.revokeObjectURL(url);
   const f=list[index];url=URL.createObjectURL(f);
+  const n=f.name.toLowerCase();
+  if(/180/.test(n))S.mode=2;else if(/(sbs|3d|_lr|-lr)/.test(n))S.mode=1;
+  $('mode').value=S.mode;
   if(f.type.startsWith('video')){media=document.createElement('video');media.playsInline=true;media.loop=true;media.src=url;if(vr&&!grid)media.play().catch(()=>note('Press trigger to play'))}
   else{media=new Image();media.src=url}
   media.onerror=()=>note('File not supported');
@@ -45,6 +56,7 @@ function load(i){
 $('files').onchange=e=>{list=[...e.target.files];if(list.length){grid=false;load(0)}};
 
 const src=document.createElement('canvas');src.width=src.height=1024;const g=src.getContext('2d');
+const ov=document.createElement('canvas');ov.width=512;ov.height=64;const og=ov.getContext('2d');
 function draw(){
   g.fillStyle='#000';g.fillRect(0,0,1024,1024);
   if(grid||!media){
@@ -56,41 +68,73 @@ function draw(){
     const w=media.videoWidth||media.naturalWidth,h=media.videoHeight||media.naturalHeight;
     if(w&&h){const s=Math.min(1024/w,1024/h);g.drawImage(media,(1024-w*s)/2,(1024-h*s)/2,w*s,h*s)}
   }
-  if(Date.now()<msgEnd)text(msg,920);
 }
 function text(t,y){g.font='40px sans-serif';g.textAlign='center';g.fillStyle='#000';g.fillRect(212,y-45,600,60);g.fillStyle='#fff';g.fillText(t,512,y,590)}
+function drawOv(){
+  og.clearRect(0,0,512,64);
+  if(Date.now()<msgEnd){og.fillStyle='#000';og.fillRect(0,0,512,64);og.fillStyle='#fff';og.font='34px sans-serif';og.textAlign='center';og.textBaseline='middle';og.fillText(msg,256,34,490)}
+}
 
 const cv=$('gl'),gl=cv.getContext('webgl');
-let uni={};
+let uni={},tex=[];
 if(gl){
   const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(o));return o};
   const pr=gl.createProgram();
   gl.attachShader(pr,sh(gl.VERTEX_SHADER,'attribute vec2 p;void main(){gl_Position=vec4(p,0,1);}'));
-  gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,`precision mediump float;uniform sampler2D t;uniform vec2 res;uniform float sep,size,vert,k;
+  gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,`precision highp float;
+uniform sampler2D t,o;uniform vec2 res;uniform float sep,size,vert,k,fov,mode,asp;
 void main(){
- vec2 f=gl_FragCoord.xy;float side=f.x<res.x*.5?-1.:1.;
+ vec2 f=gl_FragCoord.xy;bool left=f.x<res.x*.5;float side=left?-1.:1.;float eye=left?0.:1.;
  vec2 c=vec2(res.x*(.5+side*sep*.5),res.y*(.5+vert));
  float h=min(res.y,res.x*.5)*size;
- vec2 d=(f-c)/(h*.5);float r=dot(d,d);
- vec2 uv=d*(1.+k*r)*.5+.5;
- if(uv.x<0.||uv.x>1.||uv.y<0.||uv.y>1.||abs(f.x-res.x*.5)<2.)gl_FragColor=vec4(0,0,0,1);
- else gl_FragColor=texture2D(t,uv);}`));
-  gl.linkProgram(pr);gl.useProgram(pr);
+ vec2 d0=(f-c)/(h*.5);
+ vec2 d=d0*(1.+k*dot(d0,d0));
+ vec4 col=vec4(0.,0.,0.,1.);
+ if(mode>1.5){
+  float ft=tan(radians(fov)*.5);
+  vec3 r=vec3(d*ft,1.);
+  float lon=atan(r.x,r.z);float lat=atan(r.y,length(r.xz));
+  float u=lon/3.14159265+.5;float v=lat/3.14159265+.5;
+  if(u>=0.&&u<=1.&&v>=0.&&v<=1.)col=texture2D(t,vec2((u+eye)*.5,v));
+ }else if(mode>.5){
+  vec2 uv=vec2(d.x/asp,d.y)*.5+.5;
+  if(uv.x>=0.&&uv.x<=1.&&uv.y>=0.&&uv.y<=1.)col=texture2D(t,vec2((uv.x+eye)*.5,uv.y));
+ }else{
+  vec2 uv=d*.5+.5;
+  if(uv.x>=0.&&uv.x<=1.&&uv.y>=0.&&uv.y<=1.)col=texture2D(t,uv);
+ }
+ if(abs(f.x-res.x*.5)<2.)col=vec4(0.,0.,0.,1.);
+ if(abs(d0.x)<.7&&d0.y>-.95&&d0.y<-.75){vec4 m=texture2D(o,vec2((d0.x+.7)/1.4,(d0.y+.95)/.2));col.rgb=mix(col.rgb,m.rgb,m.a);}
+ gl_FragColor=vec4(col.rgb,1.);}`));
+  gl.linkProgram(pr);if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(pr));gl.useProgram(pr);
   gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
-  gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
-  [[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR]].forEach(a=>gl.texParameteri(gl.TEXTURE_2D,...a));
-  ['res','sep','size','vert','k'].forEach(n=>uni[n]=gl.getUniformLocation(pr,n));
+  for(let i=0;i<2;i++){gl.activeTexture(gl.TEXTURE0+i);const T=gl.createTexture();tex.push(T);gl.bindTexture(gl.TEXTURE_2D,T);
+    [[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR]].forEach(a=>gl.texParameteri(gl.TEXTURE_2D,...a))}
+  ['res','sep','size','vert','k','fov','mode','asp'].forEach(n=>uni[n]=gl.getUniformLocation(pr,n));
+  gl.uniform1i(gl.getUniformLocation(pr,'t'),0);gl.uniform1i(gl.getUniformLocation(pr,'o'),1);
 }
+function ready(){return media&&(media.tagName==='VIDEO'?media.readyState>=2&&media.videoWidth:media.complete&&media.naturalWidth)}
 function frame(){
   if(!vr)return;
   const w=Math.round(cv.clientWidth*devicePixelRatio),h=Math.round(cv.clientHeight*devicePixelRatio);
   if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
-  draw();gl.viewport(0,0,w,h);gl.uniform2f(uni.res,w,h);
+  const direct=!grid&&S.mode>0&&ready();
+  let mode=0,asp=1;
+  gl.viewport(0,0,w,h);gl.uniform2f(uni.res,w,h);
   CFG.forEach(c=>gl.uniform1f(uni[c[0]],S[c[0]]));
-  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,src);
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex[0]);
+  try{
+    if(direct){
+      const mw=media.videoWidth||media.naturalWidth,mh=media.videoHeight||media.naturalHeight;
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,media);
+      mode=S.mode;asp=(mw/2)/mh;
+    }else{draw();gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,src)}
+  }catch(e){note('Cannot show this file');S.mode=0;draw();gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,src)}
+  gl.uniform1f(uni.mode,mode);gl.uniform1f(uni.asp,asp);
+  drawOv();gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,tex[1]);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,ov);
   gl.drawArrays(gl.TRIANGLES,0,3);requestAnimationFrame(frame);
 }
 let lock=null;
@@ -121,6 +165,7 @@ function onPacket(b){
       const s=Math.sign(dx);
       if(grid){setv('sep',S.sep+s*.005);note('Lens distance '+S.sep.toFixed(3))}else load(index+s);
     }else if(grid){setv('size',S.size-Math.sign(dy)*.02);note('Size '+S.size.toFixed(2))}
+    else setMode(S.mode+1);
   }
   if(hit&48&&!grid&&media&&'volume' in media){media.volume=Math.min(1,Math.max(0,media.volume+(hit&16?.1:-.1)));note('Volume '+Math.round(media.volume*100)+'%')}
 }
